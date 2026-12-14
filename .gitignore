@@ -1,0 +1,4 @@
+node_modules
+dist
+Screenshot*.png
+.DS_Store
