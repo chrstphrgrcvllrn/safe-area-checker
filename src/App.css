@@ -84,3 +84,9 @@ main { display: flex; flex-direction: column; align-items: center; justify-conte
 .zoom-track .tick { position: absolute; left: 50%; top: 50%; width: 2px; height: 14px; margin: -7px 0 0 -1px; background: var(--accent); opacity: .45; z-index: 0; pointer-events: none; }
 .panel-export { align-self: flex-start; }
 .k.outline { border-color: #2563eb; }
+.guide-size { display: grid; gap: 6px; }
+.guide-size > span { font-size: 11px; color: var(--mute); }
+.chips.three { grid-template-columns: repeat(3, 1fr); }
+.custom-size { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--mute); }
+.custom-size input { width: 84px; padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; font: inherit; font-weight: 600; color: var(--text); background: var(--card); }
+.guide-size .chips { grid-template-columns: repeat(4, 1fr); }

@@ -3,6 +3,10 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import Overlay from './Overlay.jsx'
 import { C, FRAMES, frameRect } from './frames'
 
+const GUIDE_SIZES = [1920, 3000, 3840]
+const GUIDE_MIN = 256
+const GUIDE_MAX = 8192
+const clampGuide = (v) => Math.min(GUIDE_MAX, Math.max(GUIDE_MIN, Math.round(+v) || 1920))
 const SAMPLE_URL = `${import.meta.env.BASE_URL}product-2-placeholder.jpeg`
 
 const download = (canvas, name) =>
@@ -25,6 +29,9 @@ export default function App() {
   const [playing, setPlaying] = useState(true)
   const [progress, setProgress] = useState(0)
   const [size, setSize] = useState(600)
+  const [guideSize, setGuideSize] = useState(1920)
+  const [customMode, setCustomMode] = useState(false)
+  const [customVal, setCustomVal] = useState('2400')
   const [meta_, setMeta_] = useState({ name: 'Sample product', w: 1920, h: 1920 }) // { name, w, h }
   const inputRef = useRef(null)
 
@@ -120,10 +127,10 @@ export default function App() {
   }
 
   // Rasterise the overlay (same markup as on screen) to an Image.
-  const overlayImage = (guide = false) =>
+  const overlayImage = (guide = false, px = C) =>
     new Promise((resolve, reject) => {
       const xml = renderToStaticMarkup(<Overlay active={active} dim={dim} meta={meta} guide={guide} />)
-        .replace('<svg', `<svg xmlns="http://www.w3.org/2000/svg" width="${C}" height="${C}"`)
+        .replace('<svg', `<svg xmlns="http://www.w3.org/2000/svg" width="${px}" height="${px}"`)
       const img = new Image()
       img.onload = () => resolve(img)
       img.onerror = () => reject(new Error('Could not render the overlay'))
@@ -144,10 +151,11 @@ export default function App() {
   // Transparent PNG of just the guide (outlines, labels, shading) - no media needed.
   const downloadGuide = async () => {
     try {
+      const n = guideSize
       const c = document.createElement('canvas')
-      c.width = c.height = C
-      c.getContext('2d').drawImage(await overlayImage(true), 0, 0, C, C)
-      download(c, 'safe-area-guide.png')
+      c.width = c.height = n
+      c.getContext('2d').drawImage(await overlayImage(true, n), 0, 0, n, n)
+      download(c, `safe-area-guide-${n}x${n}.png`)
     } catch (err) {
       alert('Export failed: ' + err.message)
     }
@@ -259,6 +267,25 @@ export default function App() {
         <section className="buttons">
           <button disabled={!file} onClick={exportCombined}>Export combined PNG</button>
           <button className="ghost" disabled={!file} onClick={exportCrops}>Export each size</button>
+          <div className="guide-size">
+            <span>Guide size</span>
+            <div className="chips">
+              {GUIDE_SIZES.map((n) => (
+                <button key={n} className={'chip' + (!customMode && guideSize === n ? ' on' : '')} aria-pressed={!customMode && guideSize === n}
+                  onClick={() => { setCustomMode(false); setGuideSize(n) }}>{n}</button>
+              ))}
+              <button className={'chip' + (customMode ? ' on' : '')} aria-pressed={customMode}
+                onClick={() => { setCustomMode(true); setGuideSize(clampGuide(customVal)) }}>Custom</button>
+            </div>
+            {customMode && (
+              <label className="custom-size">
+                <input type="number" min={GUIDE_MIN} max={GUIDE_MAX} step="1" value={customVal} autoFocus
+                  onChange={(e) => { setCustomVal(e.target.value); setGuideSize(clampGuide(e.target.value)) }}
+                  onBlur={() => setCustomVal(String(guideSize))} />
+                <span>× {customVal ? guideSize : '…'} px, square ({GUIDE_MIN}–{GUIDE_MAX})</span>
+              </label>
+            )}
+          </div>
           <button className="ghost" onClick={downloadGuide}>Download safe area guide</button>
         </section>
       </aside>

@@ -50,7 +50,7 @@ export default function Overlay({ active, dim, meta, svgRef, guide }) {
         return (
           <g>
             {['HERO ELEMENTS', 'SAFE ZONE'].map((line, i) => (
-              <text key={line} x={cx} y={cy - 14 + i * 76} textAnchor="middle" fill="#fff" fontSize="64" fontWeight="700" letterSpacing="9" fontFamily={FONT}>{line}</text>
+              <text key={line} x={cx} y={cy - 14 + i * 76} textAnchor="middle" fill="#8a8a8a" fontSize="64" fontWeight="700" letterSpacing="9" fontFamily={FONT}>{line}</text>
             ))}
           </g>
         )
