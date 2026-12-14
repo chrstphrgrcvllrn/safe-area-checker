@@ -7,7 +7,7 @@ export const FRAMES = [
   { id: '1x1', on: true, label: '1x1', w: 1080, h: 1080, color: '#2563eb' },
   { id: '16x9', on: true, label: '16x9', w: 1920, h: 1080, color: '#1f2937' },
   // other common sizes (off by default)
-  { id: '2x3', on: false, label: '2x3', w: 1080, h: 1620, color: '#dc2626' },
+  { id: '2x3', on: true, label: '2x3', w: 1080, h: 1620, color: '#dc2626' },
   { id: '3x4', on: false, label: '3x4', w: 1080, h: 1440, color: '#c026d3' },
   { id: '4x3', on: false, label: '4x3', w: 1440, h: 1080, color: '#0891b2' },
   { id: '3x2', on: false, label: '3x2', w: 1620, h: 1080, color: '#65a30d' },

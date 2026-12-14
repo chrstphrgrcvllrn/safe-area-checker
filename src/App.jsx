@@ -18,8 +18,9 @@ export default function App() {
   const [active, setActive] = useState(() => Object.fromEntries(FRAMES.map((f) => [f.id, f.on])))
   const [dim, setDim] = useState(true)
   const [meta, setMeta] = useState(false)
-  const [zoom, setZoom] = useState(100)
-  const [pan, setPan] = useState({ x: 0.5, y: 0.5 })
+  const [zoomV, setZoomV] = useState(0) // slider position -100..100, 0 = 100%
+  const zoom = Math.abs(zoomV) < 4 ? 100 : Math.round(100 * 4 ** (zoomV / 100)) // snaps to 100% near the centre
+  const [pan, setPan] = useState({ x: 0, y: 0 })
   const [over, setOver] = useState(false)
   const [playing, setPlaying] = useState(true)
   const [progress, setProgress] = useState(0)
@@ -50,7 +51,7 @@ export default function App() {
     if (file) URL.revokeObjectURL(file.url)
     setFile({ url: URL.createObjectURL(f), kind: f.type.startsWith('video/') ? 'video' : 'image' })
     setMeta_({ name: f.name, w: 0, h: 0 })
-    setPan({ x: 0.5, y: 0.5 })
+    setPan({ x: 0, y: 0 })
     setPlaying(true)
   }
 
@@ -86,15 +87,16 @@ export default function App() {
   const onMove = (e) => {
     const d = dragRef.current
     if (!d) return
-    const clamp = (v) => Math.min(1, Math.max(0, v))
-    setPan({ x: clamp(d.px - (e.clientX - d.x) / size), y: clamp(d.py - (e.clientY - d.y) / size) })
+    // pan is an offset in stage-widths, so the image can be dragged freely in any direction
+    const clamp = (v) => Math.min(1.5, Math.max(-1.5, v))
+    setPan({ x: clamp(d.px + (e.clientX - d.x) / size), y: clamp(d.py + (e.clientY - d.y) / size) })
   }
 
   const mediaStyle = {
     objectFit: 'cover',
-    objectPosition: `${pan.x * 100}% ${pan.y * 100}%`,
-    transform: `scale(${zoom / 100})`,
-    transformOrigin: `${pan.x * 100}% ${pan.y * 100}%`,
+    objectPosition: '50% 50%',
+    transform: `translate(${pan.x * 100}%, ${pan.y * 100}%) scale(${zoom / 100})`,
+    transformOrigin: '50% 50%',
   }
 
   // Render the media onto a 1920x1920 canvas exactly as shown in the stage.
@@ -110,18 +112,17 @@ export default function App() {
     const sc = Math.max(C / mw, C / mh)
     const dw = mw * sc, dh = mh * sc, z = zoom / 100
     g.save()
-    g.translate(C * pan.x, C * pan.y)
+    g.translate(C / 2 + C * pan.x, C / 2 + C * pan.y)
     g.scale(z, z)
-    g.translate(-C * pan.x, -C * pan.y)
-    g.drawImage(el, (C - dw) * pan.x, (C - dh) * pan.y, dw, dh)
+    g.drawImage(el, -dw / 2, -dh / 2, dw, dh)
     g.restore()
     return c
   }
 
   // Rasterise the overlay (same markup as on screen) to an Image.
-  const overlayImage = () =>
+  const overlayImage = (guide = false) =>
     new Promise((resolve, reject) => {
-      const xml = renderToStaticMarkup(<Overlay active={active} dim={dim} meta={meta} />)
+      const xml = renderToStaticMarkup(<Overlay active={active} dim={dim} meta={meta} guide={guide} />)
         .replace('<svg', `<svg xmlns="http://www.w3.org/2000/svg" width="${C}" height="${C}"`)
       const img = new Image()
       img.onload = () => resolve(img)
@@ -145,7 +146,7 @@ export default function App() {
     try {
       const c = document.createElement('canvas')
       c.width = c.height = C
-      c.getContext('2d').drawImage(await overlayImage(), 0, 0, C, C)
+      c.getContext('2d').drawImage(await overlayImage(true), 0, 0, C, C)
       download(c, 'safe-area-guide.png')
     } catch (err) {
       alert('Export failed: ' + err.message)
@@ -183,9 +184,9 @@ export default function App() {
     if (file?.url.startsWith('blob:')) URL.revokeObjectURL(file.url)
     setFile({ url: SAMPLE_URL, kind: 'image' })
     setMeta_({ name: 'Sample product', w: 1920, h: 1920 })
-    setPan({ x: 0.5, y: 0.5 })
+    setPan({ x: 0, y: 0 })
   }
-  const resetView = () => { setZoom(100); setPan({ x: 0.5, y: 0.5 }) }
+  const resetView = () => { setZoomV(0); setPan({ x: 0, y: 0 }) }
 
   return (
     <div className="app">
@@ -246,8 +247,8 @@ export default function App() {
           <div className="row">
             <label htmlFor="zoom">Zoom</label>
             <div className="zoom-track">
-              <input id="zoom" type="range" min="-100" max="100" step="1" value={Math.round((Math.log(zoom / 100) / Math.log(4)) * 100)}
-                onChange={(e) => { const v = +e.target.value; setZoom(Math.abs(v) < 4 ? 100 : Math.round(100 * 4 ** (v / 100))) }} />
+              <input id="zoom" type="range" min="-100" max="100" step="1" value={zoomV}
+                onChange={(e) => setZoomV(+e.target.value)} />
               <i className="tick" />
             </div>
             <output>{zoom}%</output>
