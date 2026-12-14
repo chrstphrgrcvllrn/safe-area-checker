@@ -3,7 +3,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import Overlay from './Overlay.jsx'
 import { C, FRAMES, frameRect } from './frames'
 
-const SAMPLE_URL = `${import.meta.env.BASE_URL}product-sample.webp`
+const SAMPLE_URL = `${import.meta.env.BASE_URL}product-2-placeholder.jpeg`
 
 const download = (canvas, name) =>
   canvas.toBlob((b) => {
@@ -118,32 +118,38 @@ export default function App() {
     return c
   }
 
-  const exportCombined = () => {
+  // Rasterise the overlay (same markup as on screen) to an Image.
+  const overlayImage = () =>
+    new Promise((resolve, reject) => {
+      const xml = renderToStaticMarkup(<Overlay active={active} dim={dim} meta={meta} />)
+        .replace('<svg', `<svg xmlns="http://www.w3.org/2000/svg" width="${C}" height="${C}"`)
+      const img = new Image()
+      img.onload = () => resolve(img)
+      img.onerror = () => reject(new Error('Could not render the overlay'))
+      img.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(xml)
+    })
+
+  const exportCombined = async () => {
     if (!file) return alert('Upload something first.')
-    const base = paintBase()
-    const xml = new XMLSerializer()
-      .serializeToString(svgRef.current)
-      .replace('<svg', `<svg xmlns="http://www.w3.org/2000/svg" width="${C}" height="${C}"`)
-    const img = new Image()
-    img.onload = () => {
-      base.getContext('2d').drawImage(img, 0, 0, C, C)
+    try {
+      const base = paintBase()
+      base.getContext('2d').drawImage(await overlayImage(), 0, 0, C, C)
       download(base, 'safe-area-combined.png')
+    } catch (err) {
+      alert('Export failed: ' + err.message)
     }
-    img.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(xml)
   }
 
   // Transparent PNG of just the guide (outlines, labels, shading) - no media needed.
-  const downloadGuide = () => {
-    const xml = renderToStaticMarkup(<Overlay active={active} dim={dim} meta={meta} />)
-      .replace('<svg', `<svg xmlns="http://www.w3.org/2000/svg" width="${C}" height="${C}"`)
-    const img = new Image()
-    img.onload = () => {
+  const downloadGuide = async () => {
+    try {
       const c = document.createElement('canvas')
       c.width = c.height = C
-      c.getContext('2d').drawImage(img, 0, 0, C, C)
+      c.getContext('2d').drawImage(await overlayImage(), 0, 0, C, C)
       download(c, 'safe-area-guide.png')
+    } catch (err) {
+      alert('Export failed: ' + err.message)
     }
-    img.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(xml)
   }
 
   const exportCrops = () => {
@@ -220,9 +226,8 @@ export default function App() {
               <div className="chips">
                 {ids.map((id) => (
                   <button key={id} className={'chip' + (active[id] ? ' on' : '')} aria-pressed={active[id]}
-                    title={`${byId[id].w}×${byId[id].h}`} onClick={() => setActive({ ...active, [id]: !active[id] })}>
+                    title={`${byId[id].w}×${byId[id].h}`} style={{ borderLeft: `5px solid ${byId[id].color}` }} onClick={() => setActive({ ...active, [id]: !active[id] })}>
                     {byId[id].label}
-                    <small>{byId[id].w}×{byId[id].h}</small>
                   </button>
                 ))}
               </div>
@@ -285,6 +290,7 @@ export default function App() {
                     )}
                     {v.overlay && <Overlay active={active} dim={dim} meta={meta} svgRef={svgRef} />}
                   </div>
+                  {v.overlay && <button className="ghost panel-export" onClick={exportCombined}>Export this as image</button>}
                 </div>
               ))}
             </div>

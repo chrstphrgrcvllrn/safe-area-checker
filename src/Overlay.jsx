@@ -32,8 +32,8 @@ export default function Overlay({ active, dim, meta, svgRef }) {
         const r = frameRect(f)
         return (
           <g key={f.id}>
-            <rect x={r.x} y={r.y} width={r.w} height={r.h} fill="none" stroke={f.color} strokeWidth="3" />
-            <rect x={r.x} y={r.y} width={f.label.length * 19 + 28} height="44" fill="#2e1065" />
+            <rect x={r.x} y={r.y} width={r.w} height={r.h} fill="none" stroke={f.color} strokeWidth="6" />
+            <rect x={r.x} y={r.y} width={f.label.length * 19 + 28} height="44" fill={f.color} />
             <text x={r.x + 14} y={r.y + 31} fill="#fff" fontSize="26" fontWeight="700" letterSpacing="1" fontFamily="-apple-system, 'Segoe UI', Roboto, sans-serif">{f.label}</text>
           </g>
         )
