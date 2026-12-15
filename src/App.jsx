@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
+import { SunIcon, MoonIcon } from '@heroicons/react/24/outline'
 import Overlay from './Overlay.jsx'
 import { C, FRAMES, frameRect } from './frames'
 
@@ -18,6 +19,8 @@ const download = (canvas, name) =>
   })
 
 export default function App() {
+  const [theme, setTheme] = useState(() => localStorage.getItem('theme') || (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'))
+  useEffect(() => { document.documentElement.dataset.theme = theme; localStorage.setItem('theme', theme) }, [theme])
   const [file, setFile] = useState({ url: SAMPLE_URL, kind: 'image' }) // { url, kind }
   const [active, setActive] = useState(() => Object.fromEntries(FRAMES.map((f) => [f.id, f.on])))
   const [dim, setDim] = useState(true)
@@ -201,6 +204,10 @@ export default function App() {
       <input ref={inputRef} type="file" accept="image/*,video/*" hidden onChange={(e) => { load(e.target.files[0]); e.target.value = '' }} />
       <aside>
         <header>
+          <button className="ghost theme-toggle" onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}
+            aria-label={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'} title={theme === 'dark' ? 'Light mode' : 'Dark mode'}>
+            {theme === 'dark' ? <SunIcon /> : <MoonIcon />}
+          </button>
           <h1>Safe Area Checker</h1>
           <p>See every ad size on one image.</p>
         </header>
