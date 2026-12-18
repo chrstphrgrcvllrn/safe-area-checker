@@ -8,6 +8,8 @@ import { C, FRAMES, frameRect } from './frames'
 
 const GUIDE_SIZES = [1920, 3000, 3840]
 const TAB_SIZES = ['9x16', '4x5', '1x1', '16x9'] // sizes shown in the per-size tab
+const FILL_RULES =
+  'Exposed canvas = the area the image no longer covers. Fill it with real new content, not a stretch: do not stretch, smear, mirror, tile, blur or repeat the edge pixels of the image, and do not use a flat colour or plain gradient. First identify what is at each image edge (wall, floor, surface line, shadows, light falloff, texture, grain) and continue those structures outward naturally and in perspective, with the same sharpness, grain, lighting, shadow direction and colour variation as the source. Extend in stages outward from the image edge, keep lines such as surface edges and the horizon continuous, and blend the join so no seam, hard edge or change in sharpness is visible. No duplicate products, props or ghosted copies.'
 const OUT_SIZE = 3840 // output canvas used in the AI agent prompt
 const GUIDE_MIN = 256
 const GUIDE_MAX = 8192
@@ -129,13 +131,25 @@ export default function App() {
     const xMin = Math.round(x - w / 2), yMin = Math.round(y - h / 2)
     return { W, H, x, y, w, h, xMin, xMax: xMin + w, yMin, yMax: yMin + h, zoom: bx.z }
   }
+  // How much of a size's canvas the image no longer covers (needs generated background).
+  const exposure = (frame, view) => {
+    const f = OUT_SIZE / C, r = frameRect(frame), b = boxFor(view)
+    const ox = Math.max(0, Math.min(b.x + b.w, r.x + r.w) - Math.max(b.x, r.x))
+    const oy = Math.max(0, Math.min(b.y + b.h, r.y + r.h) - Math.max(b.y, r.y))
+    const pct = Math.round(100 * (1 - (ox * oy) / (r.w * r.h)))
+    const sides = [['left', b.x - r.x], ['right', r.x + r.w - (b.x + b.w)], ['top', b.y - r.y], ['bottom', r.y + r.h - (b.y + b.h)]]
+      .filter(([, v]) => v > 0.5).map(([n, v]) => `${n} ${Math.round(v * f)}px`)
+    return { pct, sides: sides.join(', ') || 'none' }
+  }
   const d = (v) => `\u0001${v}\u0002` // marks values that change as the image moves
   const buildAllPrompt = () => [
-    'Reposition the same input image once for each output size below. Every size has its own placement: use the values exactly. Do not auto-center, auto-fit or adjust them, and do not redraw, re-frame or shift the image. Subject = the entire input image, edge to edge, moved and resized as one block with its aspect ratio kept. Parts outside a canvas are cropped. Fill any exposed canvas with a seamless continuation of the existing background (same light, texture, color, depth and shadow direction), with no duplicate products, props or ghosted copies.',
+    'Reposition the same input image once for each output size below. Every size has its own placement: use the values exactly. Do not auto-center, auto-fit or adjust them, and do not redraw, re-frame or shift the image. Subject = the entire input image, edge to edge, moved and resized as one block with its aspect ratio kept. Parts outside a canvas are cropped.',
+    '',
+    FILL_RULES,
     '',
     ...TAB_SIZES.map((id) => {
-      const fr = byId[id], v = valsFor(fr, viewOf(id))
-      return `${fr.label}: x ${d(v.x)}, y ${d(v.y)}, w ${d(v.w)}, h ${d(v.h)}, canvas_size ${v.W} x ${v.H}   (bounds x ${d(v.xMin)} to ${d(v.xMax)}, y ${d(v.yMin)} to ${d(v.yMax)})`
+      const fr = byId[id], v = valsFor(fr, viewOf(id)), e = exposure(fr, viewOf(id))
+      return `${fr.label}: x ${d(v.x)}, y ${d(v.y)}, w ${d(v.w)}, h ${d(v.h)}, canvas_size ${v.W} x ${v.H}   (bounds x ${d(v.xMin)} to ${d(v.xMax)}, y ${d(v.yMin)} to ${d(v.yMax)}; exposed ${d(e.pct + '%')}: ${d(e.sides)})`
     }),
   ].join('\n')
   const buildPrompt = (id = promptId) => {
@@ -150,8 +164,10 @@ export default function App() {
       'Subject: the entire input image, edge to edge. Treat it as one block: move and resize it as a whole, keeping its aspect ratio.',
       `Place its center at x ${d(x)}, y ${d(y)}, resized to ${d(w)} x ${d(h)} px${frame ? '' : ` (about ${d(zoom + '%')} of the size at which it covers the canvas)`}.`,
       `Expected bounds: x_min ${d(xMin)}, x_max ${d(xMax)}, y_min ${d(yMin)}, y_max ${d(yMax)}. Parts outside the canvas are cropped.`,
+      frame ? `Exposed canvas: ${d(exposure(frame, { zoomV: viewOf(frame.id).zoomV, pan }).pct + '%')} (${d(exposure(frame, { zoomV: viewOf(frame.id).zoomV, pan }).sides)}).` : null,
       '',
-      'Do not auto-center, auto-fit or adjust these values. Do not redraw, re-frame or shift the image. Fill any exposed canvas around it with a seamless continuation of its existing background (same light, texture, color, depth and shadow direction), with no duplicate products, props or ghosted copies.',
+      'Do not auto-center, auto-fit or adjust these values. Do not redraw, re-frame or shift the image.',
+      FILL_RULES,
     ].filter((l) => l !== null).join('\n')
   }
   const plainPrompt = (id = promptId) => buildPrompt(id).replace(/[\u0001\u0002]/g, '')
@@ -186,7 +202,7 @@ export default function App() {
   useEffect(() => {
     const fit = () => {
       const m = mainRef.current
-      setSize(Math.max(160, Math.min((m.clientWidth - 72) / 2, m.clientHeight - 190)))
+      setSize(Math.max(160, Math.min((m.clientWidth - 72) / 2, m.clientHeight - 250)))
       setMainDims({ w: m.clientWidth, h: m.clientHeight })
     }
     fit()
@@ -512,6 +528,7 @@ export default function App() {
         </div>
       )}
       <main ref={mainRef} onDragOver={() => setOver(true)} onDragLeave={() => setOver(false)}>
+        <div className="toolbar">
         <button className="ghost sidebar-toggle" onClick={() => setCollapsed(!collapsed)}
           aria-label={collapsed ? 'Show sidebar' : 'Hide sidebar'} title={collapsed ? 'Show sidebar' : 'Hide sidebar'}>
           {collapsed ? <ChevronDoubleRightIcon /> : <ChevronDoubleLeftIcon />}
@@ -521,6 +538,8 @@ export default function App() {
           <button role="tab" aria-selected={tab === 'many'} className={'tab' + (tab === 'many' ? ' on' : '')} onClick={() => openTab('many')}>One image, different positions</button>
         </div>
         <button className="ghost export-btn" onClick={() => setExportOpen(true)} aria-label="Export" title="Export"><ArrowDownTrayIcon /></button>
+        </div>
+        <div className="content">
         {!file ? (
           <button className={'empty-drop' + (over ? ' over' : '')} onClick={() => inputRef.current.click()}>
             <svg width="44" height="44" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6"><path d="M12 16V4m0 0L7 9m5-5 5 5M4 16v4h16v-4" /></svg>
@@ -531,11 +550,16 @@ export default function App() {
           <div className="placements">
             <div className="place-grid">
             {TAB_SIZES.map((id) => byId[id]).map((f) => {
-              const sideW = Math.max(280, Math.min(560, mainDims.w * 0.36)), k = Math.max(0.07, Math.min(0.3, (mainDims.w - 64 - sideW - 24 * 4) / 5160, (mainDims.h - 200) / 1920)), r = frameRect(f), v = viewOf(f.id), pz = zoomOf(v.zoomV), ms = mediaStyleFor(v.pan, pz), full = C * k
+              const sideW = Math.max(260, Math.min(460, (mainDims.w - 48) * 0.28)), avail = mainDims.w - 48 - sideW - 24 * 4
+              const widths = (kk) => TAB_SIZES.reduce((t, i) => t + Math.max(byId[i].w * kk, 150), 0)
+              let k = Math.min(0.3, (mainDims.h - 270) / 1920)
+              while (k > 0.06 && widths(k) > avail) k -= 0.004
+              const r = frameRect(f), v = viewOf(f.id), pz = zoomOf(v.zoomV), ms = mediaStyleFor(v.pan, pz), full = C * k
               return (
-                <div className="panel place-card" key={f.id} style={{ width: Math.max(r.w * k, 190) }}>
+                <div className="panel place-card" key={f.id} style={{ width: Math.max(r.w * k, 150) }}>
                   <div className="place-head">
                     <span className="place-name" style={{ borderLeft: `5px solid ${f.color}` }}>{f.label} <small>{f.w}×{f.h}</small></span>
+                    {(() => { const e = exposure(f, v); return <span className={'expose' + (e.pct > 30 ? ' warn' : '')} title="Share of this canvas the image no longer covers, which the AI has to generate">{e.pct}% new</span> })()}
                   </div>
                   <div className="stage" data-div={full} style={{ width: r.w * k, height: r.h * k }}
                     onPointerDown={(e) => onDown(e, f.id, v.pan)} onPointerMove={onMove} onPointerUp={() => (dragRef.current = null)}>
@@ -561,7 +585,7 @@ export default function App() {
               )
             })}
             </div>
-            <div className="side-col">
+            <div className="side-col" style={{ width: Math.max(260, Math.min(460, (mainDims.w - 48) * 0.28)) }}>
             {(() => {
               const msz = Math.max(280, Math.min(560, size * 0.85)), mk = msz / C
               return (
@@ -696,6 +720,7 @@ export default function App() {
             </ul>
           </>
         )}
+        </div>
       </main>
     </div>
   )
