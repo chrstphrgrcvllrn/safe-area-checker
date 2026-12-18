@@ -2,9 +2,12 @@ import { useEffect, useRef, useState } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { SunIcon, MoonIcon } from '@heroicons/react/24/outline'
 import Overlay from './Overlay.jsx'
+import Boxes, { PRESETS } from './Boxes.jsx'
+import { SparklesIcon, PlusIcon, TrashIcon, ClipboardDocumentIcon, CheckIcon, ArrowDownTrayIcon, XMarkIcon } from '@heroicons/react/24/outline'
 import { C, FRAMES, frameRect } from './frames'
 
 const GUIDE_SIZES = [1920, 3000, 3840]
+const OUT_SIZE = 3840 // output canvas used in the AI agent prompt
 const GUIDE_MIN = 256
 const GUIDE_MAX = 8192
 const clampGuide = (v) => Math.min(GUIDE_MAX, Math.max(GUIDE_MIN, Math.round(+v) || 1920))
@@ -37,6 +40,71 @@ export default function App() {
   const [customVal, setCustomVal] = useState('2400')
   const [meta_, setMeta_] = useState({ name: 'Sample product', w: 1920, h: 1920 }) // { name, w, h }
   const inputRef = useRef(null)
+  const [cropId, setCropId] = useState(null) // null = full canvas
+  const [boxes, setBoxes] = useState([])
+  const [selected, setSelected] = useState(null)
+  const addBox = (name = 'headline') => {
+    const id = Date.now()
+    setBoxes((bs) => [...bs, { id, name, x: 660, y: 760, w: 600, h: 400, pad: 0 }])
+    setSelected(id)
+  }
+  const [exportOpen, setExportOpen] = useState(false)
+  useEffect(() => {
+    if (!exportOpen) return
+    const k = (e) => e.key === 'Escape' && setExportOpen(false)
+    window.addEventListener('keydown', k)
+    return () => window.removeEventListener('keydown', k)
+  }, [exportOpen])
+  const [copied, setCopied] = useState(false)
+  const copyAll = async () => {
+    const text = boxes.map((b) => `${b.name || 'box'}: x=${b.x} y=${b.y} w=${b.w} h=${b.h} padding=${b.pad}`).join('\n')
+    try { await navigator.clipboard.writeText(text) } catch {
+      const t = document.createElement('textarea'); t.value = text; document.body.appendChild(t); t.select(); document.execCommand('copy'); t.remove()
+    }
+    setCopied(true); setTimeout(() => setCopied(false), 1200)
+  }
+  const [promptCopied, setPromptCopied] = useState(false)
+  const [promptOpen, setPromptOpen] = useState(false)
+  useEffect(() => {
+    if (!promptOpen) return
+    const k = (e) => e.key === 'Escape' && setPromptOpen(false)
+    window.addEventListener('keydown', k)
+    return () => window.removeEventListener('keydown', k)
+  }, [promptOpen])
+  // Short prompt in the Reposition agent's own terms: x / y = centre of the subject, w / h = size, canvas_size.
+  const buildPrompt = () => {
+    const O = OUT_SIZE, f = O / C // 3840 master canvas, scaled up from the 1920 working canvas
+    const mw = meta_?.w || C, mh = meta_?.h || C
+    const sc = Math.max(C / mw, C / mh) * (zoom / 100)
+    const w = Math.round(mw * sc * f), h = Math.round(mh * sc * f)
+    const x = Math.round((C / 2 + C * pan.x) * f), y = Math.round((C / 2 + C * pan.y) * f)
+    const xMin = Math.round(x - w / 2), xMax = xMin + w, yMin = Math.round(y - h / 2), yMax = yMin + h
+    const d = (v) => `\u0001${v}\u0002` // marks values that change as the image moves
+    return [
+      `x ${d(x)}, y ${d(y)}, w ${d(w)}, h ${d(h)}, canvas_size ${O} x ${O}`,
+      '',
+      'Subject: the entire input image, edge to edge. Treat it as one block: move and resize it as a whole, keeping its aspect ratio.',
+      `Place its center at x ${d(x)}, y ${d(y)}, resized to ${d(w)} x ${d(h)} px (about ${d(zoom + '%')} of the size at which it covers the canvas).`,
+      `Expected bounds: x_min ${d(xMin)}, x_max ${d(xMax)}, y_min ${d(yMin)}, y_max ${d(yMax)}.`,
+      '',
+      'Do not auto-center, auto-fit or adjust these values. Do not redraw, re-frame or shift the image. Fill the exposed canvas around it with a seamless continuation of its existing background (same light, texture, color, depth and shadow direction), with no duplicate products, props or ghosted copies.',
+    ].join('\n')
+  }
+  const plainPrompt = () => buildPrompt().replace(/[\u0001\u0002]/g, '')
+  const copyPrompt = async () => {
+    const text = plainPrompt()
+    try { await navigator.clipboard.writeText(text) } catch {
+      const t = document.createElement('textarea'); t.value = text; document.body.appendChild(t); t.select(); document.execCommand('copy'); t.remove()
+    }
+    setPromptCopied(true); setTimeout(() => setPromptCopied(false), 1200)
+  }
+  const patchBox = (id, patch) => setBoxes((bs) => bs.map((b) => (b.id === id ? { ...b, ...patch } : b)))
+  const numField = (b, k) => (
+    <label key={k}>{k === 'pad' ? 'pad' : k}
+      <input type="number" value={b[k]} min={k === 'w' || k === 'h' ? 20 : 0} max={1920}
+        onChange={(e) => patchBox(b.id, { [k]: Math.round(Math.max(0, +e.target.value || 0)) })} />
+    </label>
+  )
 
   const mainRef = useRef(null)
   const stageRef = useRef(null)
@@ -91,7 +159,7 @@ export default function App() {
 
   const onDown = (e) => {
     if (!file) return
-    dragRef.current = { x: e.clientX, y: e.clientY, px: pan.x, py: pan.y }
+    dragRef.current = { x: e.clientX, y: e.clientY, px: pan.x, py: pan.y, div: +e.currentTarget.dataset.div || size }
     e.currentTarget.setPointerCapture(e.pointerId)
   }
   const onMove = (e) => {
@@ -99,7 +167,7 @@ export default function App() {
     if (!d) return
     // pan is an offset in stage-widths, so the image can be dragged freely in any direction
     const clamp = (v) => Math.min(1.5, Math.max(-1.5, v))
-    setPan({ x: clamp(d.px + (e.clientX - d.x) / size), y: clamp(d.py + (e.clientY - d.y) / size) })
+    setPan({ x: clamp(d.px + (e.clientX - d.x) / d.div), y: clamp(d.py + (e.clientY - d.y) / d.div) })
   }
 
   const mediaStyle = {
@@ -258,20 +326,63 @@ export default function App() {
         </section>
 
         <section>
-          <div className="h-row"><h2>4 · Position</h2><button className="link" onClick={resetView}>Reset</button></div>
-          <div className="row">
-            <label htmlFor="zoom">Zoom</label>
-            <div className="zoom-track">
-              <input id="zoom" type="range" min="-100" max="100" step="1" value={zoomV}
-                onChange={(e) => setZoomV(+e.target.value)} />
-              <i className="tick" />
-            </div>
-            <output>{zoom}%</output>
+          <div className="h-row"><h2>4 · Elements</h2><span className="links">
+            <button className="ghost icon-btn" onClick={copyAll} disabled={!boxes.length} aria-label="Copy all elements" title="Copy all elements">
+              {copied ? <CheckIcon className="icon-sm" /> : <ClipboardDocumentIcon className="icon-sm" />}
+            </button>
+            <button className="link" onClick={() => { setBoxes([]); setSelected(null) }} disabled={!boxes.length}>Clear</button>
+          </span></div>
+          <p className="hint el-intro">Want to check if an element like a headline or logo bumps into your product? Click a button below, then drag it into position.</p>
+          <p className="hint el-intro"><strong>Note:</strong> you can also copy these positions and give them to your AI agent, so it won't place anything over them when generating.</p>
+          <div className="chips el-chips">
+            {PRESETS.map((n) => <button key={n} className="chip" onClick={() => addBox(n)}>+ {n}</button>)}
+            <button className="chip" onClick={() => addBox('box')} aria-label="Add custom box" title="Add custom box"><PlusIcon className="icon-sm" /></button>
           </div>
-          <p className="hint">Drag either preview to reposition.</p>
+          {boxes.map((b) => (
+            <div key={b.id} className={'box-card' + (selected === b.id ? ' on' : '')} onPointerDown={() => setSelected(b.id)}>
+              <div className="box-head">
+                <input list="box-names" value={b.name} aria-label="Name" onChange={(e) => patchBox(b.id, { name: e.target.value })} />
+                <button className="ghost icon-btn" aria-label="Delete" title="Delete"
+                  onClick={() => { setBoxes(boxes.filter((x) => x.id !== b.id)); setSelected(null) }}><TrashIcon className="icon-sm" /></button>
+              </div>
+              <div className="box-fields">{['x', 'y', 'w', 'h', 'pad'].map((k) => numField(b, k))}</div>
+            </div>
+          ))}
+          <datalist id="box-names">{PRESETS.map((n) => <option key={n} value={n} />)}</datalist>
+          {boxes.length > 0 && <p className="hint">px on the 1920 × 1920 canvas. Padding is the inner dashed area.</p>}
         </section>
 
-        <section className="buttons">
+      </aside>
+
+      {promptOpen && (
+        <div className="modal-back" onPointerDown={(e) => e.target === e.currentTarget && setPromptOpen(false)}>
+          <div className="modal modal-wide" role="dialog" aria-modal="true" aria-label="AI agent prompt">
+            <div className="modal-head">
+              <h2>AI agent prompt</h2>
+              <button className="ghost icon-btn" aria-label="Close" title="Close" onClick={() => setPromptOpen(false)}><XMarkIcon className="icon-sm" /></button>
+            </div>
+            <p className="prompt-legend"><mark>Highlighted</mark> values change as you move, zoom or edit elements.</p>
+            <pre className="prompt-text">{buildPrompt().split('\u0001').map((chunk, i) => {
+              if (!i) return chunk
+              const [hot, rest] = chunk.split('\u0002')
+              return <span key={i}><mark>{hot}</mark>{rest}</span>
+            })}</pre>
+            <button className="copy-prompt" onClick={copyPrompt}>
+              {promptCopied ? <CheckIcon className="icon-sm" /> : <ClipboardDocumentIcon className="icon-sm" />}
+              {promptCopied ? 'Copied' : 'Copy prompt'}
+            </button>
+          </div>
+        </div>
+      )}
+      {exportOpen && (
+        <div className="modal-back" onPointerDown={(e) => e.target === e.currentTarget && setExportOpen(false)}>
+          <div className="modal" role="dialog" aria-modal="true" aria-label="Export">
+            <div className="modal-head">
+              <h2>Export</h2>
+              <button className="ghost icon-btn" aria-label="Close" title="Close" onClick={() => setExportOpen(false)}><XMarkIcon className="icon-sm" /></button>
+            </div>
+            <div className="modal-body">
+
           <button disabled={!file} onClick={exportCombined}>Export combined PNG</button>
           <button className="ghost" disabled={!file} onClick={exportCrops}>Export each size</button>
           <div className="guide-size">
@@ -294,10 +405,12 @@ export default function App() {
             )}
           </div>
           <button className="ghost" onClick={downloadGuide}>Download safe area guide</button>
-        </section>
-      </aside>
-
+            </div>
+          </div>
+        </div>
+      )}
       <main ref={mainRef} onDragOver={() => setOver(true)} onDragLeave={() => setOver(false)}>
+        <button className="ghost export-btn" onClick={() => setExportOpen(true)} aria-label="Export" title="Export"><ArrowDownTrayIcon /></button>
         {!file ? (
           <button className={'empty-drop' + (over ? ' over' : '')} onClick={() => inputRef.current.click()}>
             <svg width="44" height="44" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6"><path d="M12 16V4m0 0L7 9m5-5 5 5M4 16v4h16v-4" /></svg>
@@ -310,11 +423,13 @@ export default function App() {
               {[
                 { title: 'With safe zone', ref: mediaRef, overlay: true },
                 { title: 'Without safe zone', ref: cleanRef, overlay: false },
-              ].map((v) => (
-                <div className="panel" key={v.title}>
-                  <div className="panel-title">{v.title}</div>
-                  <div className="stage" style={{ width: size, height: size }}
-                    onPointerDown={onDown} onPointerMove={onMove} onPointerUp={() => (dragRef.current = null)}>
+              ].map((v) => {
+                const crop = !v.overlay && cropId && active[cropId] ? byId[cropId] : null
+                const k = size / C // px per canvas unit, same scale for both previews
+                const r = crop ? frameRect(crop) : null
+                const full = C * k
+                const inner = (
+                  <>
                     {file.kind === 'video' ? (
                       <video key={file.url} ref={v.ref} src={file.url} style={mediaStyle} loop muted autoPlay playsInline draggable={false}
                         onLoadedMetadata={v.overlay ? (e) => setMeta_((m) => m && { ...m, w: e.target.videoWidth, h: e.target.videoHeight }) : undefined}
@@ -324,10 +439,48 @@ export default function App() {
                         onLoad={v.overlay ? (e) => setMeta_((m) => m && { ...m, w: e.target.naturalWidth, h: e.target.naturalHeight }) : undefined} />
                     )}
                     {v.overlay && <Overlay active={active} dim={dim} meta={meta} svgRef={svgRef} />}
+                    <Boxes boxes={boxes} setBoxes={setBoxes} selected={selected} setSelected={setSelected} scale={k} interactive={v.overlay} />
+                  </>
+                )
+                return (
+                  <div className="panel" key={v.title}>
+                    <div className="panel-title">{crop ? `${crop.label} crop` : v.title}</div>
+                    <div className="slot" style={{ width: size, height: size }}>
+                    <div className="stage" data-div={full} style={{ width: crop ? crop.w * k : size, height: crop ? crop.h * k : size }}
+                      onPointerDown={onDown} onPointerMove={onMove} onPointerUp={() => (dragRef.current = null)}>
+                      {crop ? <div className="crop-inner" style={{ width: full, height: full, left: -r.x * k, top: -r.y * k }}>{inner}</div> : inner}
+                    </div>
+                    </div>
+                    {v.overlay && (
+                      <div className="position-ctl">
+                        <div className="row">
+                          <label htmlFor="zoom">Zoom</label>
+                          <div className="zoom-track">
+                            <input id="zoom" type="range" min="-100" max="100" step="1" value={zoomV}
+                              onChange={(e) => setZoomV(+e.target.value)} />
+                            <i className="tick" />
+                          </div>
+                          <output>{zoom}%</output>
+                          <button className="link" onClick={resetView}>Reset</button>
+                        </div>
+                        <p className="hint">Drag either preview to reposition.</p>
+                        <button className="ghost prompt-btn" onClick={() => setPromptOpen(true)}>
+                        <SparklesIcon className="icon-sm" />
+                        AI agent prompt
+                        </button>
+                      </div>
+                    )}
+                    {!v.overlay && (
+                      <div className="chips crop-chips">
+                        <button className={'chip' + (!crop ? ' on' : '')} onClick={() => setCropId(null)}>Full</button>
+                        {FRAMES.filter((f) => active[f.id]).map((f) => (
+                          <button key={f.id} className={'chip' + (crop?.id === f.id ? ' on' : '')} onClick={() => setCropId(f.id)}>{f.label}</button>
+                        ))}
+                      </div>
+                    )}
                   </div>
-                  {v.overlay && <button className="ghost panel-export" onClick={exportCombined}>Export this as image</button>}
-                </div>
-              ))}
+                )
+              })}
             </div>
             {file.kind === 'video' && (
               <div className="vcontrols" style={{ width: size * 2 + 24 }}>
