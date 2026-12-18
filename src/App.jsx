@@ -9,7 +9,7 @@ import { C, FRAMES, frameRect } from './frames'
 const GUIDE_SIZES = [1920, 3000, 3840]
 const TAB_SIZES = ['9x16', '4x5', '1x1', '16x9'] // sizes shown in the per-size tab
 const FILL_RULES =
-  'Exposed canvas = the area the image no longer covers. Fill it with real new content, not a stretch: do not stretch, smear, mirror, tile, blur or repeat the edge pixels of the image, and do not use a flat colour or plain gradient. First identify what is at each image edge (wall, floor, surface line, shadows, light falloff, texture, grain) and continue those structures outward naturally and in perspective, with the same sharpness, grain, lighting, shadow direction and colour variation as the source. Extend in stages outward from the image edge, keep lines such as surface edges and the horizon continuous, and blend the join so no seam, hard edge or change in sharpness is visible. No duplicate products, props or ghosted copies.'
+  'Exposed canvas = the area the image no longer covers. Fill it with real new content, not a stretch: do not stretch, smear, mirror, tile, blur or repeat the edge pixels of the image, and do not use a flat colour or plain gradient. First identify what is at each image edge (wall, floor, surface line, shadows, light falloff, texture, grain) and continue those structures outward naturally and in perspective, with the same sharpness, grain, lighting, shadow direction and colour variation as the source. Extend in stages outward from the image edge and keep lines such as surface edges, mouldings and the horizon continuous. No duplicate products, props or ghosted copies.\n\nSEAM RULE (most important quality check): the line where the original image meets the generated area, listed as "seams" for each size, must be completely invisible. No hairline, no step in brightness, exposure, colour temperature, contrast, sharpness or grain across it, and no visible rectangle edge. The outermost 4 px of the source may hold edge artifacts: blend over them. Background pixels (wall, floor, soft furnishings, never the subject, face, hands, product or text) within about 150 px on either side of the seam may be re-blended so the tone and texture flow across it. After generating, inspect every seam at 100% zoom, and if any line, tone step or texture break is visible, redo that strip until it cannot be found.'
 const OUT_SIZE = 3840 // output canvas used in the AI agent prompt
 const GUIDE_MIN = 256
 const GUIDE_MAX = 8192
@@ -139,7 +139,10 @@ export default function App() {
     const pct = Math.round(100 * (1 - (ox * oy) / (r.w * r.h)))
     const sides = [['left', b.x - r.x], ['right', r.x + r.w - (b.x + b.w)], ['top', b.y - r.y], ['bottom', r.y + r.h - (b.y + b.h)]]
       .filter(([, v]) => v > 0.5).map(([n, v]) => `${n} ${Math.round(v * f)}px`)
-    return { pct, sides: sides.join(', ') || 'none' }
+    const xa = Math.round((b.x - r.x) * f), xb = Math.round((b.x + b.w - r.x) * f), ya = Math.round((b.y - r.y) * f), yb = Math.round((b.y + b.h - r.y) * f)
+    const W = Math.round(r.w * f), H = Math.round(r.h * f)
+    const seams = [xa > 0 && `vertical at x ${xa}`, xb < W && `vertical at x ${xb}`, ya > 0 && `horizontal at y ${ya}`, yb < H && `horizontal at y ${yb}`].filter(Boolean)
+    return { pct, sides: sides.join(', ') || 'none', seams: seams.join(', ') || 'none' }
   }
   const d = (v) => `\u0001${v}\u0002` // marks values that change as the image moves
   const buildAllPrompt = () => [
@@ -149,7 +152,7 @@ export default function App() {
     '',
     ...TAB_SIZES.map((id) => {
       const fr = byId[id], v = valsFor(fr, viewOf(id)), e = exposure(fr, viewOf(id))
-      return `${fr.label}: x ${d(v.x)}, y ${d(v.y)}, w ${d(v.w)}, h ${d(v.h)}, canvas_size ${v.W} x ${v.H}   (bounds x ${d(v.xMin)} to ${d(v.xMax)}, y ${d(v.yMin)} to ${d(v.yMax)}; exposed ${d(e.pct + '%')}: ${d(e.sides)})`
+      return `${fr.label}: x ${d(v.x)}, y ${d(v.y)}, w ${d(v.w)}, h ${d(v.h)}, canvas_size ${v.W} x ${v.H}   (bounds x ${d(v.xMin)} to ${d(v.xMax)}, y ${d(v.yMin)} to ${d(v.yMax)}; exposed ${d(e.pct + '%')}: ${d(e.sides)}; seams: ${d(e.seams)})`
     }),
   ].join('\n')
   const buildPrompt = (id = promptId) => {
@@ -164,7 +167,7 @@ export default function App() {
       'Subject: the entire input image, edge to edge. Treat it as one block: move and resize it as a whole, keeping its aspect ratio.',
       `Place its center at x ${d(x)}, y ${d(y)}, resized to ${d(w)} x ${d(h)} px${frame ? '' : ` (about ${d(zoom + '%')} of the size at which it covers the canvas)`}.`,
       `Expected bounds: x_min ${d(xMin)}, x_max ${d(xMax)}, y_min ${d(yMin)}, y_max ${d(yMax)}. Parts outside the canvas are cropped.`,
-      frame ? `Exposed canvas: ${d(exposure(frame, { zoomV: viewOf(frame.id).zoomV, pan }).pct + '%')} (${d(exposure(frame, { zoomV: viewOf(frame.id).zoomV, pan }).sides)}).` : null,
+      frame ? `Exposed canvas: ${d(exposure(frame, { zoomV: viewOf(frame.id).zoomV, pan }).pct + '%')} (${d(exposure(frame, { zoomV: viewOf(frame.id).zoomV, pan }).sides)}). Seams to hide: ${d(exposure(frame, { zoomV: viewOf(frame.id).zoomV, pan }).seams)}.` : null,
       '',
       'Do not auto-center, auto-fit or adjust these values. Do not redraw, re-frame or shift the image.',
       FILL_RULES,
