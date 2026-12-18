@@ -3,10 +3,11 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { SunIcon, MoonIcon } from '@heroicons/react/24/outline'
 import Overlay from './Overlay.jsx'
 import Boxes, { PRESETS } from './Boxes.jsx'
-import { SparklesIcon, PlusIcon, TrashIcon, ClipboardDocumentIcon, CheckIcon, ArrowDownTrayIcon, XMarkIcon } from '@heroicons/react/24/outline'
+import { ChevronDoubleLeftIcon, ChevronDoubleRightIcon, SparklesIcon, PlusIcon, TrashIcon, ClipboardDocumentIcon, CheckIcon, ArrowDownTrayIcon, XMarkIcon } from '@heroicons/react/24/outline'
 import { C, FRAMES, frameRect } from './frames'
 
 const GUIDE_SIZES = [1920, 3000, 3840]
+const TAB_SIZES = ['9x16', '4x5', '1x1', '16x9'] // sizes shown in the per-size tab
 const OUT_SIZE = 3840 // output canvas used in the AI agent prompt
 const GUIDE_MIN = 256
 const GUIDE_MAX = 8192
@@ -21,33 +22,64 @@ const download = (canvas, name) =>
     a.click()
   })
 
+const STORE = 'safe-area-state-v1'
+const MEDIA = 'safe-area-media-v1' // uploaded image (data URL) kept separately so dragging doesn't rewrite it
+const readJSON = (k) => { try { return JSON.parse(localStorage.getItem(k)) } catch { return null } }
+const saved = readJSON(STORE) || {}
+const savedMedia = readJSON(MEDIA)
+const MAX_STORED_BYTES = 3.5 * 1024 * 1024
+
 export default function App() {
   const [theme, setTheme] = useState(() => localStorage.getItem('theme') || (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'))
   useEffect(() => { document.documentElement.dataset.theme = theme; localStorage.setItem('theme', theme) }, [theme])
-  const [file, setFile] = useState({ url: SAMPLE_URL, kind: 'image' }) // { url, kind }
-  const [active, setActive] = useState(() => Object.fromEntries(FRAMES.map((f) => [f.id, f.on])))
-  const [dim, setDim] = useState(true)
-  const [meta, setMeta] = useState(false)
-  const [zoomV, setZoomV] = useState(0) // slider position -100..100, 0 = 100%
+  const [file, setFile] = useState(() => (savedMedia?.url ? { url: savedMedia.url, kind: 'image' } : { url: SAMPLE_URL, kind: 'image' })) // { url, kind }
+  const [active, setActive] = useState(() => ({ ...Object.fromEntries(FRAMES.map((f) => [f.id, f.on])), ...saved.active }))
+  const [dim, setDim] = useState(saved.dim ?? true)
+  const [meta, setMeta] = useState(saved.meta ?? false)
+  const [zoomV, setZoomV] = useState(saved.zoomV ?? 0) // slider position -100..100, 0 = 100%
   const zoom = Math.abs(zoomV) < 4 ? 100 : Math.round(100 * 4 ** (zoomV / 100)) // snaps to 100% near the centre
-  const [pan, setPan] = useState({ x: 0, y: 0 })
+  const [pan, setPan] = useState(saved.pan ?? { x: 0, y: 0 })
+  const zoomOf = (zv) => (Math.abs(zv) < 4 ? 100 : Math.round(100 * 4 ** (zv / 100)))
+  const [tab, setTab] = useState(saved.tab ?? 'one') // 'one' = one shared position, 'many' = own position per size
+  const [sizeViews, setSizeViews] = useState(saved.sizeViews ?? {}) // per-size { zoomV, pan }, falls back to the shared view
+  const placeRefs = useRef({})
+  const [promptId, setPromptId] = useState(null) // null = main view, else a size id
+  const viewOf = (id) => sizeViews[id] || { zoomV, pan }
+  const patchSize = (id, patch) => setSizeViews((v) => ({ ...v, [id]: { ...viewOf(id), ...patch } }))
+  const openTab = (t) => setTab(t)
   const [over, setOver] = useState(false)
   const [playing, setPlaying] = useState(true)
   const [progress, setProgress] = useState(0)
   const [size, setSize] = useState(600)
-  const [guideSize, setGuideSize] = useState(1920)
-  const [customMode, setCustomMode] = useState(false)
-  const [customVal, setCustomVal] = useState('2400')
-  const [meta_, setMeta_] = useState({ name: 'Sample product', w: 1920, h: 1920 }) // { name, w, h }
+  const [guideSize, setGuideSize] = useState(saved.guideSize ?? 1920)
+  const [customMode, setCustomMode] = useState(saved.customMode ?? false)
+  const [customVal, setCustomVal] = useState(saved.customVal ?? '2400')
+  const [meta_, setMeta_] = useState(savedMedia?.url ? { name: savedMedia.name, w: 0, h: 0 } : { name: 'Sample product', w: 1920, h: 1920 }) // { name, w, h }
   const inputRef = useRef(null)
-  const [cropId, setCropId] = useState(null) // null = full canvas
-  const [boxes, setBoxes] = useState([])
+  const [cropId, setCropId] = useState(saved.cropId ?? null) // null = full canvas
+  const [boxes, setBoxes] = useState(saved.boxes ?? [])
   const [selected, setSelected] = useState(null)
   const addBox = (name = 'headline') => {
     const id = Date.now()
     setBoxes((bs) => [...bs, { id, name, x: 660, y: 760, w: 600, h: 400, pad: 0 }])
     setSelected(id)
   }
+  // Persist the ongoing work so a reload picks up where you left off.
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORE, JSON.stringify({ active, dim, meta, zoomV, pan, tab, sizeViews, cropId, boxes, guideSize, customMode, customVal }))
+    } catch { /* storage full or unavailable: ignore */ }
+  }, [active, dim, meta, zoomV, pan, tab, sizeViews, cropId, boxes, guideSize, customMode, customVal])
+  const clearAll = () => {
+    if (!confirm('Clear everything? This removes your image, positions and elements, and resets all settings.')) return
+    localStorage.removeItem(STORE)
+    localStorage.removeItem(MEDIA)
+    location.reload()
+  }
+  const [collapsed, setCollapsed] = useState(() => localStorage.getItem('sidebar') === 'collapsed')
+  useEffect(() => { localStorage.setItem('sidebar', collapsed ? 'collapsed' : 'open') }, [collapsed])
+  const [masterId, setMasterId] = useState('9x16') // whose image position is drawn on the 3840 preview
+  const [mainDims, setMainDims] = useState({ w: 1200, h: 800 })
   const [exportOpen, setExportOpen] = useState(false)
   useEffect(() => {
     if (!exportOpen) return
@@ -63,7 +95,7 @@ export default function App() {
     }
     setCopied(true); setTimeout(() => setCopied(false), 1200)
   }
-  const [promptCopied, setPromptCopied] = useState(false)
+  const [promptCopied, setPromptCopied] = useState(null) // key of the prompt just copied
   const [promptOpen, setPromptOpen] = useState(false)
   useEffect(() => {
     if (!promptOpen) return
@@ -72,31 +104,68 @@ export default function App() {
     return () => window.removeEventListener('keydown', k)
   }, [promptOpen])
   // Short prompt in the Reposition agent's own terms: x / y = centre of the subject, w / h = size, canvas_size.
-  const buildPrompt = () => {
-    const O = OUT_SIZE, f = O / C // 3840 master canvas, scaled up from the 1920 working canvas
-    const mw = meta_?.w || C, mh = meta_?.h || C
-    const sc = Math.max(C / mw, C / mh) * (zoom / 100)
-    const w = Math.round(mw * sc * f), h = Math.round(mh * sc * f)
-    const x = Math.round((C / 2 + C * pan.x) * f), y = Math.round((C / 2 + C * pan.y) * f)
-    const xMin = Math.round(x - w / 2), xMax = xMin + w, yMin = Math.round(y - h / 2), yMax = yMin + h
-    const d = (v) => `\u0001${v}\u0002` // marks values that change as the image moves
-    return [
-      `x ${d(x)}, y ${d(y)}, w ${d(w)}, h ${d(h)}, canvas_size ${O} x ${O}`,
-      '',
-      'Subject: the entire input image, edge to edge. Treat it as one block: move and resize it as a whole, keeping its aspect ratio.',
-      `Place its center at x ${d(x)}, y ${d(y)}, resized to ${d(w)} x ${d(h)} px (about ${d(zoom + '%')} of the size at which it covers the canvas).`,
-      `Expected bounds: x_min ${d(xMin)}, x_max ${d(xMax)}, y_min ${d(yMin)}, y_max ${d(yMax)}.`,
-      '',
-      'Do not auto-center, auto-fit or adjust these values. Do not redraw, re-frame or shift the image. Fill the exposed canvas around it with a seamless continuation of its existing background (same light, texture, color, depth and shadow direction), with no duplicate products, props or ghosted copies.',
-    ].join('\n')
+  const promptView = (id = promptId) => {
+    const fr = id && FRAMES.find((q) => q.id === id)
+    if (!fr) return { zoom, pan, frame: null, name: null }
+    const v = viewOf(fr.id)
+    return { zoom: zoomOf(v.zoomV), pan: v.pan, frame: fr, name: fr.label }
   }
-  const plainPrompt = () => buildPrompt().replace(/[\u0001\u0002]/g, '')
-  const copyPrompt = async () => {
-    const text = plainPrompt()
+  // Where the image lands on the master canvas (1920 working units) for a given view.
+  const boxFor = (view) => {
+    const mw = meta_?.w || C, mh = meta_?.h || C
+    const z = zoomOf(view.zoomV ?? 0)
+    const sc = Math.max(C / mw, C / mh) * (z / 100)
+    const w = mw * sc, h = mh * sc, cx = C / 2 + C * view.pan.x, cy = C / 2 + C * view.pan.y
+    return { x: cx - w / 2, y: cy - h / 2, w, h, cx, cy, z }
+  }
+  // Values for the agent, on the output canvas (per size: that size's own canvas), scaled to 3840.
+  const valsFor = (frame, view) => {
+    const f = OUT_SIZE / C
+    const r = frame ? frameRect(frame) : { x: 0, y: 0, w: C, h: C }
+    const bx = boxFor(view)
+    const W = Math.round(r.w * f), H = Math.round(r.h * f)
+    const w = Math.round(bx.w * f), h = Math.round(bx.h * f)
+    const x = Math.round((bx.cx - r.x) * f), y = Math.round((bx.cy - r.y) * f)
+    const xMin = Math.round(x - w / 2), yMin = Math.round(y - h / 2)
+    return { W, H, x, y, w, h, xMin, xMax: xMin + w, yMin, yMax: yMin + h, zoom: bx.z }
+  }
+  const d = (v) => `\u0001${v}\u0002` // marks values that change as the image moves
+  const buildAllPrompt = () => [
+    'Reposition the same input image once for each output size below. Every size has its own placement: use the values exactly. Do not auto-center, auto-fit or adjust them, and do not redraw, re-frame or shift the image. Subject = the entire input image, edge to edge, moved and resized as one block with its aspect ratio kept. Parts outside a canvas are cropped. Fill any exposed canvas with a seamless continuation of the existing background (same light, texture, color, depth and shadow direction), with no duplicate products, props or ghosted copies.',
+    '',
+    ...TAB_SIZES.map((id) => {
+      const fr = byId[id], v = valsFor(fr, viewOf(id))
+      return `${fr.label}: x ${d(v.x)}, y ${d(v.y)}, w ${d(v.w)}, h ${d(v.h)}, canvas_size ${v.W} x ${v.H}   (bounds x ${d(v.xMin)} to ${d(v.xMax)}, y ${d(v.yMin)} to ${d(v.yMax)})`
+    }),
+  ].join('\n')
+  const buildPrompt = (id = promptId) => {
+    if (id === 'all') return buildAllPrompt()
+    const { zoom, pan, frame } = promptView(id)
+    const v = valsFor(frame, { zoomV: frame ? viewOf(frame.id).zoomV : zoomV, pan })
+    const { W, H, x, y, w, h, xMin, xMax, yMin, yMax } = v
+    return [
+      `x ${d(x)}, y ${d(y)}, w ${d(w)}, h ${d(h)}, canvas_size ${W} x ${H}`,
+      '',
+      frame ? `Output size: ${frame.label} (${W} x ${H} px). Coordinates are on this canvas, origin top-left.` : null,
+      'Subject: the entire input image, edge to edge. Treat it as one block: move and resize it as a whole, keeping its aspect ratio.',
+      `Place its center at x ${d(x)}, y ${d(y)}, resized to ${d(w)} x ${d(h)} px${frame ? '' : ` (about ${d(zoom + '%')} of the size at which it covers the canvas)`}.`,
+      `Expected bounds: x_min ${d(xMin)}, x_max ${d(xMax)}, y_min ${d(yMin)}, y_max ${d(yMax)}. Parts outside the canvas are cropped.`,
+      '',
+      'Do not auto-center, auto-fit or adjust these values. Do not redraw, re-frame or shift the image. Fill any exposed canvas around it with a seamless continuation of its existing background (same light, texture, color, depth and shadow direction), with no duplicate products, props or ghosted copies.',
+    ].filter((l) => l !== null).join('\n')
+  }
+  const plainPrompt = (id = promptId) => buildPrompt(id).replace(/[\u0001\u0002]/g, '')
+  const renderPrompt = (text) => text.split('\u0001').map((chunk, i) => {
+    if (!i) return chunk
+    const [hot, rest] = chunk.split('\u0002')
+    return <span key={i}><mark>{hot}</mark>{rest}</span>
+  })
+  const copyPrompt = async (id = promptId) => {
+    const text = plainPrompt(id)
     try { await navigator.clipboard.writeText(text) } catch {
       const t = document.createElement('textarea'); t.value = text; document.body.appendChild(t); t.select(); document.execCommand('copy'); t.remove()
     }
-    setPromptCopied(true); setTimeout(() => setPromptCopied(false), 1200)
+    setPromptCopied(id || 'main'); setTimeout(() => setPromptCopied(null), 1200)
   }
   const patchBox = (id, patch) => setBoxes((bs) => bs.map((b) => (b.id === id ? { ...b, ...patch } : b)))
   const numField = (b, k) => (
@@ -118,18 +187,26 @@ export default function App() {
     const fit = () => {
       const m = mainRef.current
       setSize(Math.max(160, Math.min((m.clientWidth - 72) / 2, m.clientHeight - 190)))
+      setMainDims({ w: m.clientWidth, h: m.clientHeight })
     }
     fit()
     window.addEventListener('resize', fit)
     return () => window.removeEventListener('resize', fit)
-  }, [])
+  }, [collapsed])
 
   const load = (f) => {
     if (!f) return
     if (file) URL.revokeObjectURL(file.url)
     setFile({ url: URL.createObjectURL(f), kind: f.type.startsWith('video/') ? 'video' : 'image' })
+    localStorage.removeItem(MEDIA)
+    if (f.type.startsWith('image/') && f.size <= MAX_STORED_BYTES) {
+      const rd = new FileReader()
+      rd.onload = () => { try { localStorage.setItem(MEDIA, JSON.stringify({ url: rd.result, name: f.name })) } catch { /* too big */ } }
+      rd.readAsDataURL(f)
+    }
     setMeta_({ name: f.name, w: 0, h: 0 })
     setPan({ x: 0, y: 0 })
+    setSizeViews({})
     setPlaying(true)
   }
 
@@ -157,9 +234,9 @@ export default function App() {
     }
   }, [file])
 
-  const onDown = (e) => {
+  const onDown = (e, target = 'main', start = pan) => {
     if (!file) return
-    dragRef.current = { x: e.clientX, y: e.clientY, px: pan.x, py: pan.y, div: +e.currentTarget.dataset.div || size }
+    dragRef.current = { target, x: e.clientX, y: e.clientY, px: start.x, py: start.y, div: +e.currentTarget.dataset.div || size }
     e.currentTarget.setPointerCapture(e.pointerId)
   }
   const onMove = (e) => {
@@ -167,19 +244,22 @@ export default function App() {
     if (!d) return
     // pan is an offset in stage-widths, so the image can be dragged freely in any direction
     const clamp = (v) => Math.min(1.5, Math.max(-1.5, v))
-    setPan({ x: clamp(d.px + (e.clientX - d.x) / d.div), y: clamp(d.py + (e.clientY - d.y) / d.div) })
+    const next = { x: clamp(d.px + (e.clientX - d.x) / d.div), y: clamp(d.py + (e.clientY - d.y) / d.div) }
+    if (d.target === 'main') setPan(next)
+    else patchSize(d.target, { pan: next })
   }
 
-  const mediaStyle = {
+  const mediaStyleFor = (pn, zm) => ({
     objectFit: 'cover',
     objectPosition: '50% 50%',
-    transform: `translate(${pan.x * 100}%, ${pan.y * 100}%) scale(${zoom / 100})`,
+    transform: `translate(${pn.x * 100}%, ${pn.y * 100}%) scale(${zm / 100})`,
     transformOrigin: '50% 50%',
-  }
+  })
+  const mediaStyle = mediaStyleFor(pan, zoom)
 
   // Render the media onto a 1920x1920 canvas exactly as shown in the stage.
-  const paintBase = () => {
-    const el = mediaRef.current
+  const paintBase = (view = { pan, zoom }, el = mediaRef.current) => {
+    const { pan: pn, zoom: zm } = view
     const c = document.createElement('canvas')
     c.width = c.height = C
     const g = c.getContext('2d')
@@ -188,9 +268,9 @@ export default function App() {
     const mw = el.naturalWidth || el.videoWidth
     const mh = el.naturalHeight || el.videoHeight
     const sc = Math.max(C / mw, C / mh)
-    const dw = mw * sc, dh = mh * sc, z = zoom / 100
+    const dw = mw * sc, dh = mh * sc, z = zm / 100
     g.save()
-    g.translate(C / 2 + C * pan.x, C / 2 + C * pan.y)
+    g.translate(C / 2 + C * pn.x, C / 2 + C * pn.y)
     g.scale(z, z)
     g.drawImage(el, -dw / 2, -dh / 2, dw, dh)
     g.restore()
@@ -232,6 +312,23 @@ export default function App() {
     }
   }
 
+  // Each size exported from its own position / zoom.
+  const exportSizesOwn = () => {
+    if (!file) return alert('Upload something first.')
+    FRAMES.filter((f) => TAB_SIZES.includes(f.id)).forEach((f, i) =>
+      setTimeout(() => {
+        const v = viewOf(f.id)
+        const base = paintBase({ pan: v.pan, zoom: zoomOf(v.zoomV) }, placeRefs.current[f.id])
+        const r = frameRect(f)
+        const c = document.createElement('canvas')
+        c.width = f.w
+        c.height = f.h
+        c.getContext('2d').drawImage(base, r.x, r.y, r.w, r.h, 0, 0, f.w, f.h)
+        download(c, `crop-${f.id}.png`)
+      }, i * 300),
+    )
+  }
+
   const exportCrops = () => {
     if (!file) return alert('Upload something first.')
     const base = paintBase()
@@ -262,16 +359,19 @@ export default function App() {
   const useSample = () => {
     if (file?.url.startsWith('blob:')) URL.revokeObjectURL(file.url)
     setFile({ url: SAMPLE_URL, kind: 'image' })
+    localStorage.removeItem(MEDIA)
     setMeta_({ name: 'Sample product', w: 1920, h: 1920 })
     setPan({ x: 0, y: 0 })
+    setSizeViews({})
   }
   const resetView = () => { setZoomV(0); setPan({ x: 0, y: 0 }) }
 
   return (
-    <div className="app">
+    <div className={'app' + (collapsed ? ' collapsed' : '')}>
       <input ref={inputRef} type="file" accept="image/*,video/*" hidden onChange={(e) => { load(e.target.files[0]); e.target.value = '' }} />
       <aside>
         <header>
+          <button className="ghost theme-toggle clear-all" onClick={clearAll} aria-label="Clear everything" title="Clear everything"><TrashIcon /></button>
           <button className="ghost theme-toggle" onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}
             aria-label={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'} title={theme === 'dark' ? 'Light mode' : 'Dark mode'}>
             {theme === 'dark' ? <SunIcon /> : <MoonIcon />}
@@ -358,18 +458,14 @@ export default function App() {
         <div className="modal-back" onPointerDown={(e) => e.target === e.currentTarget && setPromptOpen(false)}>
           <div className="modal modal-wide" role="dialog" aria-modal="true" aria-label="AI agent prompt">
             <div className="modal-head">
-              <h2>AI agent prompt</h2>
+              <h2>AI agent prompt{promptView().name ? ` · ${promptView().name}` : ''}</h2>
               <button className="ghost icon-btn" aria-label="Close" title="Close" onClick={() => setPromptOpen(false)}><XMarkIcon className="icon-sm" /></button>
             </div>
             <p className="prompt-legend"><mark>Highlighted</mark> values change as you move, zoom or edit elements.</p>
-            <pre className="prompt-text">{buildPrompt().split('\u0001').map((chunk, i) => {
-              if (!i) return chunk
-              const [hot, rest] = chunk.split('\u0002')
-              return <span key={i}><mark>{hot}</mark>{rest}</span>
-            })}</pre>
-            <button className="copy-prompt" onClick={copyPrompt}>
-              {promptCopied ? <CheckIcon className="icon-sm" /> : <ClipboardDocumentIcon className="icon-sm" />}
-              {promptCopied ? 'Copied' : 'Copy prompt'}
+            <pre className="prompt-text">{renderPrompt(buildPrompt())}</pre>
+            <button className="copy-prompt" onClick={() => copyPrompt()}>
+              {promptCopied === 'main' ? <CheckIcon className="icon-sm" /> : <ClipboardDocumentIcon className="icon-sm" />}
+              {promptCopied === 'main' ? 'Copied' : 'Copy prompt'}
             </button>
           </div>
         </div>
@@ -383,8 +479,14 @@ export default function App() {
             </div>
             <div className="modal-body">
 
-          <button disabled={!file} onClick={exportCombined}>Export combined PNG</button>
-          <button className="ghost" disabled={!file} onClick={exportCrops}>Export each size</button>
+          {tab === 'many' ? (
+            <button disabled={!file} onClick={exportSizesOwn}>Export each size (own position)</button>
+          ) : (
+            <>
+              <button disabled={!file} onClick={exportCombined}>Export combined PNG</button>
+              <button className="ghost" disabled={!file} onClick={exportCrops}>Export each size</button>
+            </>
+          )}
           <div className="guide-size">
             <span>Guide size</span>
             <div className="chips">
@@ -410,6 +512,14 @@ export default function App() {
         </div>
       )}
       <main ref={mainRef} onDragOver={() => setOver(true)} onDragLeave={() => setOver(false)}>
+        <button className="ghost sidebar-toggle" onClick={() => setCollapsed(!collapsed)}
+          aria-label={collapsed ? 'Show sidebar' : 'Hide sidebar'} title={collapsed ? 'Show sidebar' : 'Hide sidebar'}>
+          {collapsed ? <ChevronDoubleRightIcon /> : <ChevronDoubleLeftIcon />}
+        </button>
+        <div className="tabs" role="tablist">
+          <button role="tab" aria-selected={tab === 'one'} className={'tab' + (tab === 'one' ? ' on' : '')} onClick={() => openTab('one')}>One image, one position</button>
+          <button role="tab" aria-selected={tab === 'many'} className={'tab' + (tab === 'many' ? ' on' : '')} onClick={() => openTab('many')}>One image, different positions</button>
+        </div>
         <button className="ghost export-btn" onClick={() => setExportOpen(true)} aria-label="Export" title="Export"><ArrowDownTrayIcon /></button>
         {!file ? (
           <button className={'empty-drop' + (over ? ' over' : '')} onClick={() => inputRef.current.click()}>
@@ -417,6 +527,95 @@ export default function App() {
             <strong>Drop an image or video here</strong>
             <span>or click to browse</span>
           </button>
+        ) : tab === 'many' ? (
+          <div className="placements">
+            <div className="place-grid">
+            {TAB_SIZES.map((id) => byId[id]).map((f) => {
+              const sideW = Math.max(280, Math.min(560, mainDims.w * 0.36)), k = Math.max(0.07, Math.min(0.3, (mainDims.w - 64 - sideW - 24 * 4) / 5160, (mainDims.h - 200) / 1920)), r = frameRect(f), v = viewOf(f.id), pz = zoomOf(v.zoomV), ms = mediaStyleFor(v.pan, pz), full = C * k
+              return (
+                <div className="panel place-card" key={f.id} style={{ width: Math.max(r.w * k, 190) }}>
+                  <div className="place-head">
+                    <span className="place-name" style={{ borderLeft: `5px solid ${f.color}` }}>{f.label} <small>{f.w}×{f.h}</small></span>
+                  </div>
+                  <div className="stage" data-div={full} style={{ width: r.w * k, height: r.h * k }}
+                    onPointerDown={(e) => onDown(e, f.id, v.pan)} onPointerMove={onMove} onPointerUp={() => (dragRef.current = null)}>
+                    <div className="crop-inner" style={{ width: full, height: full, left: -r.x * k, top: -r.y * k }}>
+                      {file.kind === 'video' ? (
+                        <video ref={(el) => { placeRefs.current[f.id] = el }} src={file.url} style={ms} loop muted autoPlay playsInline draggable={false} />
+                      ) : (
+                        <img ref={(el) => { placeRefs.current[f.id] = el }} src={file.url} style={ms} draggable={false} alt="" />
+                      )}
+                      <Boxes boxes={boxes} setBoxes={setBoxes} selected={selected} setSelected={setSelected} scale={k} interactive={false} />
+                    </div>
+                  </div>
+                  <div className="row">
+                    <label>Zoom</label>
+                    <div className="zoom-track">
+                      <input type="range" min="-100" max="100" step="1" value={v.zoomV} aria-label={`${f.label} zoom`} onChange={(e) => patchSize(f.id, { zoomV: +e.target.value })} />
+                      <i className="tick" />
+                    </div>
+                    <output>{pz}%</output>
+                    <button className="link" onClick={() => patchSize(f.id, { zoomV: 0, pan: { x: 0, y: 0 } })}>Reset</button>
+                  </div>
+                </div>
+              )
+            })}
+            </div>
+            <div className="side-col">
+            {(() => {
+              const msz = Math.max(280, Math.min(560, size * 0.85)), mk = msz / C
+              return (
+                <div className="panel place-card" style={{ width: msz }}>
+                  <div className="place-head"><span className="place-name">{OUT_SIZE} × {OUT_SIZE} <small>master canvas</small></span></div>
+                  <div className="stage master-stage" style={{ width: msz, height: msz }}>
+                    {(() => {
+                      const mv = viewOf(masterId), ms = mediaStyleFor(mv.pan, zoomOf(mv.zoomV))
+                      return file.kind === 'video'
+                        ? <video src={file.url} style={ms} loop muted autoPlay playsInline draggable={false} />
+                        : <img src={file.url} style={ms} draggable={false} alt="" />
+                    })()}
+                    <svg viewBox={`0 0 ${C} ${C}`}>
+                      <rect x="0" y="0" width={C} height={C} fill="none" stroke="#7a7498" strokeWidth="4" />
+                      {TAB_SIZES.map((id) => {
+                        const f = byId[id], r = frameRect(f)
+                        return <rect key={'f' + id} x={r.x} y={r.y} width={r.w} height={r.h} fill="none" stroke={f.color} strokeWidth="5" />
+                      })}
+                      {TAB_SIZES.map((id, i) => {
+                        const f = byId[id], b = boxFor(viewOf(id))
+                        return (
+                          <g key={'b' + id}>
+                            <rect x={b.x} y={b.y} width={b.w} height={b.h} fill={f.color} fillOpacity=".08" stroke={f.color} strokeWidth="7" strokeDasharray="26 16" />
+                            <text x={b.x + 14} y={b.y + 40 + i * 40} fontSize="34" fontWeight="700" fill={f.color} stroke="#fffc" strokeWidth="5" paintOrder="stroke" fontFamily="sans-serif">
+                              {f.label} · x {Math.round(b.x * 2)} y {Math.round(b.y * 2)}
+                            </text>
+                          </g>
+                        )
+                      })}
+                      <text x="12" y="40" fontSize="32" fill="#7a7498" fontFamily="sans-serif">0, 0</text>
+                      <text x={C - 12} y={C - 14} fontSize="32" fill="#7a7498" textAnchor="end" fontFamily="sans-serif">{OUT_SIZE} × {OUT_SIZE}</text>
+                    </svg>
+                  </div>
+                  <div className="chips crop-chips master-chips">
+                    {TAB_SIZES.map((id) => (
+                      <button key={id} className={'chip' + (masterId === id ? ' on' : '')} aria-pressed={masterId === id}
+                        style={{ borderLeft: `5px solid ${byId[id].color}` }} onClick={() => setMasterId(id)}>{byId[id].label}</button>
+                    ))}
+                  </div>
+                  <p className="hint master-hint">Image shown at the selected size's position. Solid lines = size outlines. Dashed boxes = where the image lands for each size (x, y = top-left, in 3840 px).</p>
+                </div>
+              )
+            })()}
+            <div className="prompt-inline all-prompt">
+              <div className="prompt-inline-head">
+                <span>AI agent prompt · all sizes</span>
+                <button className="ghost icon-btn" aria-label="Copy all-sizes prompt" title="Copy all-sizes prompt" onClick={() => copyPrompt('all')}>
+                  {promptCopied === 'all' ? <CheckIcon className="icon-sm" /> : <ClipboardDocumentIcon className="icon-sm" />}
+                </button>
+              </div>
+              <pre className="prompt-text prompt-small">{renderPrompt(buildPrompt('all'))}</pre>
+            </div>
+            </div>
+          </div>
         ) : (
           <>
             <div className="pair">
@@ -464,7 +663,7 @@ export default function App() {
                           <button className="link" onClick={resetView}>Reset</button>
                         </div>
                         <p className="hint">Drag either preview to reposition.</p>
-                        <button className="ghost prompt-btn" onClick={() => setPromptOpen(true)}>
+                        <button className="ghost prompt-btn" onClick={() => { setPromptId(null); setPromptOpen(true) }}>
                         <SparklesIcon className="icon-sm" />
                         AI agent prompt
                         </button>
